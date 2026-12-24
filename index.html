@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Expense Book: expense tracker</title>
+<style>
+:root{--bg:#eef4f1;--card:#fff;--ink:#14332b;--line:#b9d1c8;--accent:#0b6e57;--bad:#a32d2d;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#0f201b;--card:#172d26;--ink:#e4f1ec;--line:#33564a;--accent:#63cdac;--bad:#ff9a9a;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:760px;margin:auto;padding:24px 16px}
+h1,h2,.total{font-family:Georgia,serif}
+.total{font-size:2.6rem;margin:0;border-bottom:3px double var(--line)}
+form,.filters{display:flex;flex-wrap:wrap;gap:8px;margin:16px 0}
+input,select,button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:4px;padding:8px}
+input,select{flex:1 1 140px}
+button{cursor:pointer;color:var(--accent);font-weight:600}
+.bar{display:grid;grid-template-columns:90px 1fr 100px;gap:8px;align-items:center}
+.bar i{height:12px;background:var(--accent)}
+ul{list-style:none;padding:0;background:var(--card)}
+li{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px;border-bottom:1px solid var(--line)}
+li span{flex:1 1 180px}
+.del{color:var(--bad)}
+#report{display:none}
+@media print{:root{--bg:#fff;--ink:#000}main{display:none}#report{display:block;padding:16px}table{width:100%;border-collapse:collapse}td,th{border:1px solid #999;padding:4px;text-align:left}}
+</style>
+</head>
+<body>
+<main>
+<h1>Expense Book</h1>
+<h2>Firm details</h2>
+<div class="filters">
+  <input id="user" placeholder="User name" aria-label="User name">
+  <input id="firm" placeholder="Firm name" aria-label="Firm name">
+  <input id="maker" placeholder="Report prepared by" aria-label="Report prepared by">
+</div>
+<p>Spent this month</p>
+<p class="total" id="total"></p>
+<p id="left" role="status"></p>
+<div class="filters">
+  <input id="budget" type="number" min="0" placeholder="Monthly budget (₹)" aria-label="Monthly budget">
+</div>
+<form id="form">
+  <input id="title" placeholder="What did you buy?" aria-label="Title" required>
+  <input id="bill" placeholder="Bill / invoice no." aria-label="Bill or invoice number">
+  <input id="amount" type="number" min="0.01" step="0.01" placeholder="Bill amount (₹)" aria-label="Bill amount" required>
+  <select id="category" aria-label="Category"></select>
+  <input id="date" type="date" aria-label="Date" required>
+  <button id="save">Add expense</button>
+</form>
+<div class="filters">
+  <input id="newCat" maxlength="30" placeholder="New category name" aria-label="New category name">
+  <button id="addCat" type="button">Add category</button>
+</div>
+<h2>Backup</h2>
+<div class="filters">
+  <button id="backup" type="button">Download backup</button>
+  <label>Restore backup <input id="restore" type="file" accept=".json"></label>
+</div>
+<h2>Reports</h2>
+<div class="filters">
+  <select id="period" aria-label="Report type"><option>Monthly</option><option>Quarterly</option><option>Yearly</option></select>
+  <input id="when" type="date" aria-label="Any date in the report period">
+  <button id="xlsx" type="button">Download Excel</button>
+  <button id="pdf" type="button">Save as PDF</button>
+</div>
+<h2>By category</h2>
+<div id="chart"></div>
+<h2>Entries</h2>
+<div class="filters">
+  <input id="month" type="month" aria-label="Month">
+  <input id="search" type="search" placeholder="Search" aria-label="Search">
+  <button id="export" type="button">Export CSV</button>
+</div>
+<ul id="list"></ul>
+</main>
+<section id="report"></section>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const CATEGORIES = ['Food', 'Travel', 'Bills', 'Shopping', 'Rent', 'Health', 'Education', 'Entertainment', 'Other'];
+const CAT_KEY = 'expense-book-categories';
+const KEY = 'passbook-v1';
+const money = n => new Intl.NumberFormat('en-IN', {style:'currency', currency:'INR'}).format(n);
+const today = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
+let items = [];
+let editing = null;
+try { items = JSON.parse(localStorage.getItem(KEY)) || []; } catch {}
+
+function persist() {
+  try { localStorage.setItem(KEY, JSON.stringify(items)); } catch {}
+  render();
+}
+function el(tag, text, parent) {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  parent.append(node);
+  return node;
+}
+function visible() {
+  const month = $('month').value, q = $('search').value.toLowerCase();
+  return items
+    .filter(x => (!month || x.date.startsWith(month)) && `${x.title} ${x.bill || ''}`.toLowerCase().includes(q))
+    .sort((a, b) => b.date.localeCompare(a.date));
+}
+function resetForm() {
+  editing = null;
+  $('form').reset();
+  $('date').value = today();
+  $('save').textContent = 'Add expense';
+}
+function render() {
+  const sum = list => list.reduce((t, x) => t + Math.round(x.amount * 100), 0) / 100;
+  $('total').textContent = money(sum(items.filter(x => x.date.startsWith(today().slice(0, 7)))));
+
+  const limit = Number($('budget').value);
+  const spent = sum(items.filter(x => x.date.startsWith(today().slice(0, 7))));
+  $('left').textContent = !limit ? 'Set a monthly budget to track what is left.'
+    : spent > limit ? `Over budget by ${money(spent - limit)}` : `${money(limit - spent)} left of ${money(limit)}`;
+  $('left').style.color = limit && spent > limit ? 'var(--bad)' : '';
+
+  const shown = visible();
+  const totals = CATEGORIES.map(c => [c, sum(shown.filter(x => x.category === c))]);
+  const max = Math.max(1, ...totals.map(t => t[1]));
+  $('chart').replaceChildren();
+  totals.forEach(([name, value]) => {
+    const row = el('div', '', $('chart'));
+    row.className = 'bar';
+    el('span', name, row);
+    el('i', '', row).style.width = value / max * 100 + '%';
+    el('span', money(value), row);
+  });
+
+  $('list').replaceChildren();
+  if (!shown.length) el('li', 'No entries here yet. Add an expense or clear the filters.', $('list'));
+  shown.forEach(x => {
+    const li = el('li', '', $('list'));
+    el('span', `${x.date}, ${x.title} (${x.category})${x.bill ? ', Invoice ' + x.bill : ''}`, li);
+    el('b', money(x.amount), li);
+    el('button', 'Edit', li).onclick = () => {
+      editing = x.id;
+      ['title', 'bill', 'amount', 'category', 'date'].forEach(k => $(k).value = x[k] ?? '');
+      $('save').textContent = 'Save changes';
+      $('title').focus();
+    };
+    const del = el('button', 'Delete', li);
+    del.className = 'del';
+    del.onclick = () => {
+      if (!confirm(`Delete "${x.title}"?`)) return;
+      items = items.filter(y => y.id !== x.id);
+      if (editing === x.id) resetForm();
+      persist();
+    };
+  });
+}
+
+function addCategory(name) {
+  if (!CATEGORIES.includes(name)) CATEGORIES.push(name);
+  $('category').replaceChildren();
+  CATEGORIES.forEach(c => el('option', c, $('category')));
+}
+let saved = [];
+try { saved = JSON.parse(localStorage.getItem(CAT_KEY)) || []; } catch {}
+[...saved, ...items.map(x => x.category)].forEach(addCategory);
+addCategory('Other');
+$('addCat').onclick = () => {
+  const typed = $('newCat').value.trim();
+  if (!typed) return $('newCat').focus();
+  const name = CATEGORIES.find(c => c.toLowerCase() === typed.toLowerCase()) || typed;
+  addCategory(name);
+  try { localStorage.setItem(CAT_KEY, JSON.stringify(CATEGORIES)); } catch {}
+  $('category').value = name;
+  $('newCat').value = '';
+  render();
+};
+$('form').onsubmit = e => {
+  e.preventDefault();
+  const title = $('title').value.trim();
+  if (!title) return $('title').focus();
+  const entry = {id: editing ?? Date.now(), title, bill: $('bill').value.trim(), amount: Number($('amount').value), category: $('category').value, date: $('date').value};
+  items = editing ? items.map(x => x.id === editing ? entry : x) : [...items, entry];
+  resetForm();
+  persist();
+};
+$('month').oninput = $('search').oninput = render;
+$('export').onclick = () => {
+  const cell = v => {
+    let s = String(v);
+    if (/^[=+\-@]/.test(s)) s = "'" + s; // stop spreadsheet formula injection
+    return `"${s.replace(/"/g, '""')}"`;
+  };
+  const rows = [['Date', 'Invoice no.', 'Title', 'Category', 'Bill amount'], ...visible().map(x => [x.date, x.bill || '', x.title, x.category, x.amount])];
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([rows.map(r => r.map(cell).join(',')).join('\n')], {type: 'text/csv'}));
+  a.download = 'expenses.csv';
+  a.click();
+  URL.revokeObjectURL(a.href);
+};
+// Quarters and years follow the April to March financial year
+function report() {
+  const [y, m] = ($('when').value || today()).split('-').map(Number);
+  const type = $('period').value;
+  const fy = m >= 4 ? y : y - 1;
+  const q = Math.floor(((m + 8) % 12) / 3);
+  const iso = (yr, mo) => new Date(Date.UTC(yr, mo, 1)).toISOString().slice(0, 10);
+  const start = type === 'Monthly' ? iso(y, m - 1) : iso(fy, type === 'Quarterly' ? 3 + q * 3 : 3);
+  const end = type === 'Monthly' ? iso(y, m) : iso(fy, type === 'Quarterly' ? 6 + q * 3 : 15);
+  const label = `${fy}-${String(fy + 1).slice(2)}`;
+  const name = type === 'Monthly' ? start.slice(0, 7) : type === 'Quarterly' ? `Q${q + 1} FY ${label}` : `FY ${label}`;
+  const data = items.filter(x => x.date >= start && x.date < end).sort((a, b) => a.date.localeCompare(b.date));
+  const total = data.reduce((t, x) => t + Math.round(x.amount * 100), 0) / 100;
+  const rows = [['Date', 'Invoice no.', 'Title', 'Category', 'Bill amount (INR)'],
+    ...data.map(x => [x.date, x.bill || '', x.title, x.category, x.amount]),
+    ['', '', '', 'Total', total]];
+  const info = [['Firm name', $('firm').value], ['User name', $('user').value], ['Prepared by', $('maker').value], ['Report date', today()]];
+  return {name: `${type} report, ${name}`, info, rows};
+}
+$('xlsx').onclick = () => {
+  if (!window.XLSX) return alert('Excel export needs an internet connection. Reconnect and reload the page.');
+  const {name, info, rows} = report();
+  const book = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([...info, [], ...rows]), 'Report');
+  XLSX.writeFile(book, name + '.xlsx');
+};
+$('pdf').onclick = () => {
+  const {name, info, rows} = report();
+  $('report').replaceChildren();
+  el('h2', 'Expense Book: ' + name, $('report'));
+  info.forEach(([k, v]) => el('div', `${k}: ${v}`, $('report')));
+  const table = el('table', '', $('report'));
+  rows.forEach((r, i) => {
+    const tr = el('tr', '', table);
+    r.forEach(v => el(i ? 'td' : 'th', v, tr));
+  });
+  window.print();
+};
+
+$('when').value = today();
+const FIELDS = ['user', 'firm', 'maker'];
+const FIRM_KEY = 'expense-book-firm';
+const firmDetails = () => Object.fromEntries(FIELDS.map(k => [k, $(k).value]));
+function setFirm(d) {
+  FIELDS.forEach(k => $(k).value = d[k] || '');
+}
+function saveFirm() {
+  try { localStorage.setItem(FIRM_KEY, JSON.stringify(firmDetails())); } catch {}
+}
+try { setFirm(JSON.parse(localStorage.getItem(FIRM_KEY)) || {}); } catch {}
+FIELDS.forEach(k => $(k).oninput = saveFirm);
+try { $('budget').value = localStorage.getItem('expense-book-budget') || ''; } catch {}
+$('budget').oninput = () => {
+  try { localStorage.setItem('expense-book-budget', $('budget').value); } catch {}
+  render();
+};
+$('backup').onclick = () => {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify({items, categories: CATEGORIES, budget: $('budget').value, firm: firmDetails()})], {type: 'application/json'}));
+  a.download = 'expense-book-backup.json';
+  a.click();
+  URL.revokeObjectURL(a.href);
+};
+$('restore').onchange = async () => {
+  try {
+    const data = JSON.parse(await $('restore').files[0].text());
+    const ok = x => x && typeof x.title === 'string' && typeof x.category === 'string' && Number.isFinite(x.amount) && /^\d{4}-\d{2}-\d{2}$/.test(x.date);
+    if (!Array.isArray(data.items) || !data.items.every(ok)) throw new Error();
+    if (!confirm('Replace current entries with this backup?')) return;
+    items = data.items;
+    [...(data.categories || []), ...items.map(x => x.category)].forEach(addCategory);
+    $('budget').value = data.budget || '';
+    if (data.firm) { setFirm(data.firm); saveFirm(); }
+    try {
+      localStorage.setItem(CAT_KEY, JSON.stringify(CATEGORIES));
+      localStorage.setItem('expense-book-budget', $('budget').value);
+    } catch {}
+    resetForm();
+    persist();
+  } catch {
+    alert('That file is not a valid Expense Book backup.');
+  } finally {
+    $('restore').value = '';
+  }
+};
+resetForm();
+render();
+</script>
+</body>
+</html>
