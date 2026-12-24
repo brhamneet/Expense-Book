@@ -18,9 +18,12 @@ input,select{flex:1 1 140px}
 button{cursor:pointer;color:var(--accent);font-weight:600}
 .bar{display:grid;grid-template-columns:90px 1fr 100px;gap:8px;align-items:center}
 .bar i{height:12px;background:var(--accent)}
+.category-total{display:flex;justify-content:space-between;gap:12px;margin-top:12px;padding:12px 0;border-top:2px solid var(--line);font-weight:700}
+.category-empty{opacity:.7;font-size:.92rem;padding:8px 0}
 ul{list-style:none;padding:0;background:var(--card)}
 li{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px;border-bottom:1px solid var(--line)}
 li span{flex:1 1 180px}
+.hint{font-size:.85rem;opacity:.75;margin-top:-10px}
 .del{color:var(--bad)}
 #report{display:none}
 @media print{:root{--bg:#fff;--ink:#000}main{display:none}#report{display:block;padding:16px}table{width:100%;border-collapse:collapse}td,th{border:1px solid #999;padding:4px;text-align:left}}
@@ -47,17 +50,8 @@ li span{flex:1 1 180px}
   <input id="amount" type="number" min="0.01" step="0.01" placeholder="Bill amount (₹)" aria-label="Bill amount" required>
   <select id="category" aria-label="Category"></select>
   <input id="date" type="date" aria-label="Date" required>
-  <button id="save">Add expense</button>
 </form>
-<div class="filters">
-  <input id="newCat" maxlength="30" placeholder="New category name" aria-label="New category name">
-  <button id="addCat" type="button">Add category</button>
-</div>
-<h2>Backup</h2>
-<div class="filters">
-  <button id="backup" type="button">Download backup</button>
-  <label>Restore backup <input id="restore" type="file" accept=".json"></label>
-</div>
+<p class="hint">Tip: Press Enter in the expense fields to save an entry.</p>
 <h2>Reports</h2>
 <div class="filters">
   <select id="period" aria-label="Report type"><option>Monthly</option><option>Quarterly</option><option>Yearly</option></select>
@@ -83,7 +77,17 @@ const CATEGORIES = ['Food', 'Travel', 'Bills', 'Shopping', 'Rent', 'Health', 'Ed
 const CAT_KEY = 'expense-book-categories';
 const KEY = 'passbook-v1';
 const money = n => new Intl.NumberFormat('en-IN', {style:'currency', currency:'INR'}).format(n);
-const today = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
+// Always use India Standard Time (Asia/Kolkata), regardless of the visitor's device timezone.
+const today = () => {
+  const parts = new Intl.DateTimeFormat('en-CA', {timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit'}).formatToParts(new Date());
+  const part = type => parts.find(p => p.type === type).value;
+  return `${part('year')}-${part('month')}-${part('day')}`;
+};
+const displayDate = iso => {
+  if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso || '';
+  const [year, month, day] = iso.split('-');
+  return `${day}-${month}-${year}`;
+};
 let items = [];
 let editing = null;
 try { items = JSON.parse(localStorage.getItem(KEY)) || []; } catch {}
@@ -108,7 +112,6 @@ function resetForm() {
   editing = null;
   $('form').reset();
   $('date').value = today();
-  $('save').textContent = 'Add expense';
 }
 function render() {
   const sum = list => list.reduce((t, x) => t + Math.round(x.amount * 100), 0) / 100;
@@ -121,27 +124,40 @@ function render() {
   $('left').style.color = limit && spent > limit ? 'var(--bad)' : '';
 
   const shown = visible();
-  const totals = CATEGORIES.map(c => [c, sum(shown.filter(x => x.category === c))]);
+  // Show only categories that have an expense amount in the current entry view.
+  const totals = CATEGORIES
+    .map(c => [c, sum(shown.filter(x => x.category === c))])
+    .filter(([, value]) => value > 0);
   const max = Math.max(1, ...totals.map(t => t[1]));
   $('chart').replaceChildren();
-  totals.forEach(([name, value]) => {
-    const row = el('div', '', $('chart'));
-    row.className = 'bar';
-    el('span', name, row);
-    el('i', '', row).style.width = value / max * 100 + '%';
-    el('span', money(value), row);
-  });
+
+  if (!totals.length) {
+    el('p', 'Category totals will appear here after you add an expense.', $('chart')).className = 'category-empty';
+  } else {
+    totals.forEach(([name, value]) => {
+      const row = el('div', '', $('chart'));
+      row.className = 'bar';
+      el('span', name, row);
+      el('i', '', row).style.width = value / max * 100 + '%';
+      el('span', money(value), row);
+    });
+
+    const categoryTotal = totals.reduce((t, [, value]) => t + Math.round(value * 100), 0) / 100;
+    const totalRow = el('div', '', $('chart'));
+    totalRow.className = 'category-total';
+    el('span', 'Total spent', totalRow);
+    el('span', money(categoryTotal), totalRow);
+  }
 
   $('list').replaceChildren();
   if (!shown.length) el('li', 'No entries here yet. Add an expense or clear the filters.', $('list'));
   shown.forEach(x => {
     const li = el('li', '', $('list'));
-    el('span', `${x.date}, ${x.title} (${x.category})${x.bill ? ', Invoice ' + x.bill : ''}`, li);
+    el('span', `${displayDate(x.date)}, ${x.title} (${x.category})${x.bill ? ', Invoice ' + x.bill : ''}`, li);
     el('b', money(x.amount), li);
     el('button', 'Edit', li).onclick = () => {
       editing = x.id;
       ['title', 'bill', 'amount', 'category', 'date'].forEach(k => $(k).value = x[k] ?? '');
-      $('save').textContent = 'Save changes';
       $('title').focus();
     };
     const del = el('button', 'Delete', li);
@@ -164,16 +180,15 @@ let saved = [];
 try { saved = JSON.parse(localStorage.getItem(CAT_KEY)) || []; } catch {}
 [...saved, ...items.map(x => x.category)].forEach(addCategory);
 addCategory('Other');
-$('addCat').onclick = () => {
-  const typed = $('newCat').value.trim();
-  if (!typed) return $('newCat').focus();
-  const name = CATEGORIES.find(c => c.toLowerCase() === typed.toLowerCase()) || typed;
-  addCategory(name);
-  try { localStorage.setItem(CAT_KEY, JSON.stringify(CATEGORIES)); } catch {}
-  $('category').value = name;
-  $('newCat').value = '';
-  render();
-};
+// Submit the expense form with Enter because the visible Add Expense button was removed.
+['title', 'bill', 'amount', 'category', 'date'].forEach(id => {
+  $(id).addEventListener('keydown', e => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      $('form').requestSubmit();
+    }
+  });
+});
 $('form').onsubmit = e => {
   e.preventDefault();
   const title = $('title').value.trim();
@@ -213,7 +228,7 @@ function report() {
   const rows = [['Date', 'Invoice no.', 'Title', 'Category', 'Bill amount (INR)'],
     ...data.map(x => [x.date, x.bill || '', x.title, x.category, x.amount]),
     ['', '', '', 'Total', total]];
-  const info = [['Firm name', $('firm').value], ['User name', $('user').value], ['Prepared by', $('maker').value], ['Report date', today()]];
+  const info = [['Firm name', $('firm').value], ['User name', $('user').value], ['Prepared by', $('maker').value], ['Report date (IST)', displayDate(today())]];
   return {name: `${type} report, ${name}`, info, rows};
 }
 $('xlsx').onclick = () => {
@@ -253,35 +268,7 @@ $('budget').oninput = () => {
   try { localStorage.setItem('expense-book-budget', $('budget').value); } catch {}
   render();
 };
-$('backup').onclick = () => {
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([JSON.stringify({items, categories: CATEGORIES, budget: $('budget').value, firm: firmDetails()})], {type: 'application/json'}));
-  a.download = 'expense-book-backup.json';
-  a.click();
-  URL.revokeObjectURL(a.href);
-};
-$('restore').onchange = async () => {
-  try {
-    const data = JSON.parse(await $('restore').files[0].text());
-    const ok = x => x && typeof x.title === 'string' && typeof x.category === 'string' && Number.isFinite(x.amount) && /^\d{4}-\d{2}-\d{2}$/.test(x.date);
-    if (!Array.isArray(data.items) || !data.items.every(ok)) throw new Error();
-    if (!confirm('Replace current entries with this backup?')) return;
-    items = data.items;
-    [...(data.categories || []), ...items.map(x => x.category)].forEach(addCategory);
-    $('budget').value = data.budget || '';
-    if (data.firm) { setFirm(data.firm); saveFirm(); }
-    try {
-      localStorage.setItem(CAT_KEY, JSON.stringify(CATEGORIES));
-      localStorage.setItem('expense-book-budget', $('budget').value);
-    } catch {}
-    resetForm();
-    persist();
-  } catch {
-    alert('That file is not a valid Expense Book backup.');
-  } finally {
-    $('restore').value = '';
-  }
-};
+
 resetForm();
 render();
 </script>
